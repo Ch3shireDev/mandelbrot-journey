@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Podróż w głąb zbioru Mandelbrota</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="fractal"></canvas>
+<canvas id="overlay"></canvas>
+
+<div id="hud" class="panel">
+  <div class="row"><span>Powiększenie</span><b id="hZoom">–</b></div>
+  <div class="row"><span>Głębokość</span><b id="hDepth">–</b></div>
+  <div class="row"><span>Rekord</span><b id="hRecord">–</b></div>
+  <div class="row"><span>Iteracje</span><b id="hIter">–</b></div>
+  <div class="row"><span>Do brzegu</span><b id="hDist">–</b></div>
+  <div class="row"><span>Tryb zoomu</span><b id="hBias">–</b></div>
+  <div class="row small"><span>Rozdzielczość</span><b id="hRes">–</b></div>
+  <div class="row small"><span>FPS</span><b id="hFps">–</b></div>
+  <div class="coords">
+    <div>Re <span id="hRe">–</span></div>
+    <div>Im <span id="hIm">–</span></div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<div id="help" class="panel">
+  <b>Sterowanie</b>
+  <div><kbd>W</kbd>/<kbd>↑</kbd> naprzód &nbsp; <kbd>S</kbd>/<kbd>↓</kbd> wstecz</div>
+  <div><kbd>A</kbd><kbd>D</kbd>/<kbd>←</kbd><kbd>→</kbd> skręt &nbsp; <kbd>Shift</kbd> dopalacz</div>
+  <div>Mysz: przytrzymaj, by lecieć w stronę kursora</div>
+  <div><kbd>E</kbd>/<kbd>Q</kbd> lub kółko: zbliż / oddal kamerę</div>
+  <div><kbd>[</kbd> <kbd>]</kbd> mniej / więcej iteracji</div>
+  <div><kbd>P</kbd> paleta &nbsp; <kbd>-</kbd><kbd>=</kbd> gęstość barw &nbsp; <kbd>G</kbd> blask krawędzi</div>
+  <div><kbd>T</kbd> animacja barw &nbsp; <kbd>C</kbd> obrót kamery &nbsp; <kbd>M</kbd> mapa</div>
+  <div><kbd>R</kbd> jakość auto/pełna &nbsp; <kbd>Backspace</kbd> powrót na start</div>
+  <div><kbd>H</kbd> ukryj pomoc</div>
+</div>
+
+<div id="intro">
+  <div class="box">
+    <h1>Podróż w głąb zbioru Mandelbrota</h1>
+    <p>Prowadzisz iskrę świadomości przez płaszczyznę zespoloną.
+       Czarne wnętrze zbioru jest nieprzenikalne — ale im bliżej jego brzegu
+       podlecisz, tym bardziej świat się powiększa. Brzeg nigdy się nie kończy.</p>
+    <p class="dim">Kolor mówi, jak szybko punkt ucieka do nieskończoności.
+       Złote nitki to miejsca, gdzie prawie mu się nie udaje.</p>
+    <p class="start">Kliknij lub naciśnij dowolny klawisz</p>
+  </div>
+</div>
+
+<div id="error" class="hidden"></div>
+
+<script src="js/orbit.js"></script>
+<script src="js/renderer.js"></script>
+<script src="js/game.js"></script>
+</body>
+</html>

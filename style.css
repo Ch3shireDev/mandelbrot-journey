@@ -1,0 +1,59 @@
+html, body {
+  margin: 0; height: 100%; overflow: hidden; background: #000;
+  font-family: "Inter", "Segoe UI", system-ui, sans-serif; color: #e8e6f0;
+  user-select: none;
+}
+canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+#fractal { image-rendering: auto; }
+#overlay { pointer-events: auto; cursor: crosshair; }
+
+.panel {
+  position: fixed; background: rgba(8, 8, 20, 0.55); backdrop-filter: blur(6px);
+  border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 10px;
+  padding: 10px 14px; font-size: 13px; line-height: 1.55;
+}
+#hud { top: 14px; left: 14px; min-width: 230px; }
+#hud .row { display: flex; justify-content: space-between; gap: 18px; }
+#hud .row span { color: #9a97b0; }
+#hud .row b { font-weight: 600; font-variant-numeric: tabular-nums; }
+#hud .small { font-size: 11px; opacity: 0.7; }
+#hud .coords {
+  margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.08);
+  font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 11px;
+  max-width: 300px; word-break: break-all; color: #c9c6dc;
+}
+#help { bottom: 14px; left: 14px; font-size: 12px; color: #c9c6dc; }
+#help b { color: #fff; }
+kbd {
+  display: inline-block; min-width: 14px; padding: 0 4px; text-align: center;
+  border: 1px solid rgba(255,255,255,0.25); border-radius: 4px;
+  font-family: inherit; font-size: 11px; background: rgba(255,255,255,0.06);
+}
+
+#toast {
+  position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
+  font-size: 15px; letter-spacing: 0.04em; color: #fff;
+  text-shadow: 0 0 12px rgba(0,0,0,0.9); opacity: 0; transition: opacity 0.4s;
+  pointer-events: none;
+}
+#toast.show { opacity: 1; }
+
+#intro {
+  position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+  background: radial-gradient(ellipse at center, rgba(0,0,10,0.35), rgba(0,0,10,0.85));
+  transition: opacity 0.8s; z-index: 10;
+}
+#intro.gone { opacity: 0; pointer-events: none; }
+#intro .box { max-width: 560px; text-align: center; padding: 20px; }
+#intro h1 { font-weight: 300; font-size: 34px; letter-spacing: 0.03em; margin: 0 0 18px; }
+#intro p { font-size: 16px; line-height: 1.6; color: #d8d5e8; }
+#intro .dim { color: #9a97b0; font-size: 14px; }
+#intro .start { margin-top: 30px; color: #ffd27a; animation: pulse 2s infinite; }
+@keyframes pulse { 50% { opacity: 0.4; } }
+
+#error {
+  position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+  background: #100; color: #f99; font-family: monospace; white-space: pre-wrap; padding: 40px;
+  z-index: 20;
+}
+.hidden { display: none !important; }
