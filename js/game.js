@@ -18,6 +18,9 @@
   const TURN = 2.6;            // rad / s
   const BOOST = 2.6;
   const TRAIL_LIFE = 7.0;
+  const ZOOM_SMOOTH = 1.2;     // wygładzanie celu zoomu (1/s)
+  const ZOOM_FOLLOW = 0.9;     // jak szybko kamera dąży do celu (1/s)
+  const ZOOM_MAX_RATE = 0.3;   // maks. tempo zoomu (rzędy wielkości / s)
   const SEEK_SPEED = 1.1;      // maks. prędkość lotu do celu (pół-ekrany / s)
   const SEEK_GAIN = 2.2;       // jak szybko zwalnia przy celu
   const ARRIVE = 0.01;         // cel osiągnięty (pół-ekrany)
@@ -100,6 +103,7 @@
     S.maxIter = 400;
     tryReference(START.x, 0, START.y, 0);
     S.scale = clamp(S.de * K_VIEW, MIN_SCALE, MAX_SCALE);
+    S.zoomGoal = Math.log(S.scale);
     S.maxIter = computeMaxIter();
     trail.length = 0;
     seek.on = false;
@@ -307,9 +311,15 @@
     }
 
     // --- automatyczne powiększenie
+    // Odległość do brzegu skacze przy nitkach i zatokach zbioru, więc najpierw
+    // wygładzamy cel (w skali log), a potem ograniczamy tempo zmiany zoomu.
     const target = clamp(S.de * K_VIEW / S.zoomBias, MIN_SCALE, MAX_SCALE);
-    const k = 1 - Math.exp(-dt * 2.8);
-    S.scale = Math.exp(Math.log(S.scale) + (Math.log(target) - Math.log(S.scale)) * k);
+    const lt = Math.log(target);
+    S.zoomGoal = S.zoomGoal === undefined ? lt : S.zoomGoal + (lt - S.zoomGoal) * (1 - Math.exp(-dt * ZOOM_SMOOTH));
+    const ls = Math.log(S.scale);
+    const want = (S.zoomGoal - ls) * (1 - Math.exp(-dt * ZOOM_FOLLOW));
+    const maxD = ZOOM_MAX_RATE * Math.LN10 * dt;
+    S.scale = Math.exp(ls + clamp(want, -maxD, maxD));
     S.maxIter = computeMaxIter();
 
     const depth = log10(MAX_SCALE / S.scale);
