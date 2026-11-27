@@ -18,6 +18,13 @@
   const TURN = 2.6;            // rad / s
   const BOOST = 2.6;
   const TRAIL_LIFE = 7.0;
+  const SEEK_SPEED = 1.1;      // maks. prędkość lotu do celu (pół-ekrany / s)
+  const SEEK_GAIN = 2.2;       // jak szybko zwalnia przy celu
+  const ARRIVE = 0.01;         // cel osiągnięty (pół-ekrany)
+
+  const IS_TOUCH = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+  const SMALL = () => Math.min(innerWidth, innerHeight) < 500 || innerWidth < 700;
+  if (IS_TOUCH) document.body.classList.add('touch');
 
   const fractalCanvas = document.getElementById('fractal');
   const overlay = document.getElementById('overlay');
@@ -45,16 +52,20 @@
     xh: START.x, xl: 0, yh: START.y, yl: 0,
     theta: START.theta,
     vx: 0, vy: 0,              // prędkość w pół-ekranach / s (orientacja świata)
-    scale: 2, zoomBias: 1, camAngle: 0, camFollow: true,
+    scale: 2, zoomBias: 1, camAngle: 0, camFollow: !IS_TOUCH,
     de: 1, refLen: 1, refEscaped: true, refCap: 0,
     iterMul: 1, maxIter: 300,
     palette: 0, density: 0.09, phase: 0, animColors: true, edgeGlow: 0.85,
-    showHelp: true, showMap: true, autoRes: true, resScale: 1,
+    showHelp: true, showMap: true, hudOpen: !SMALL(), autoRes: true, resScale: 1,
     record: 0, shake: 0, time: 0, started: false,
   };
 
   const keys = new Set();
   const pointer = { down: false, x: 0, y: 0 };
+  // cel lotu (punkt świata w double-double) — tam leci bohater po dotknięciu / kliknięciu
+  const seek = { on: false, xh: 0, xl: 0, yh: 0, yl: 0, t: 0 };
+  const touches = new Map();   // aktywne wskaźniki (do szczypania)
+  let pinchDist = 0;
   const trail = [];
   const sparks = [];
 
@@ -91,6 +102,32 @@
     S.scale = clamp(S.de * K_VIEW, MIN_SCALE, MAX_SCALE);
     S.maxIter = computeMaxIter();
     trail.length = 0;
+    seek.on = false;
+  }
+
+  /** Ustawia cel lotu w punkcie ekranu (px CSS). */
+  function setSeekFromScreen(px, py) {
+    const halfH = innerHeight / 2;
+    const sx = px - innerWidth / 2, sy = halfH - py;
+    const c = Math.cos(S.camAngle), sn = Math.sin(S.camAngle);
+    const k = S.scale / halfH;
+    const dx = (sx * c - sn * sy) * k, dy = (sx * sn + sy * c) * k;
+    ddAdd(S.xh, S.xl, dx, 0); seek.xh = _rh; seek.xl = _rl;
+    ddAdd(S.yh, S.yl, dy, 0); seek.yh = _rh; seek.yl = _rl;
+    seek.on = true;
+  }
+
+  function setHud(open) {
+    S.hudOpen = open;
+    $('hud').classList.toggle('collapsed', !open);
+  }
+  function setHelp(show) {
+    S.showHelp = show;
+    $('help').classList.toggle('hidden', !show);
+  }
+  function zoomBy(f) {
+    S.zoomBias = clamp(S.zoomBias * f, 0.05, 40);
+    toast(S.zoomBias === 1 ? 'Zoom: auto' : 'Zoom ×' + S.zoomBias.toFixed(2));
   }
 
   let toastTimer = 0;
@@ -103,23 +140,26 @@
   }
 
   const PALETTES = ['Klasyczna', 'Tęcza', 'Zorza', 'Ametyst', 'Miedź'];
+  function nextPalette() { S.palette = (S.palette + 1) % PALETTES.length; toast('Paleta: ' + PALETTES[S.palette]); }
 
   // ------------------------------------------------------------ input
   function start() {
     if (S.started) return;
     S.started = true;
     $('intro').classList.add('gone');
+    // na małym ekranie pomoc znika sama po chwili (przycisk "?" przywraca)
+    if (SMALL()) setTimeout(() => setHelp(false), 7000);
   }
 
   addEventListener('keydown', e => {
     start();
     keys.add(e.code);
     switch (e.code) {
-      case 'KeyP': S.palette = (S.palette + 1) % PALETTES.length; toast('Paleta: ' + PALETTES[S.palette]); break;
+      case 'KeyP': nextPalette(); break;
       case 'KeyT': S.animColors = !S.animColors; toast('Animacja barw: ' + (S.animColors ? 'wł.' : 'wył.')); break;
       case 'KeyC': S.camFollow = !S.camFollow; toast('Obrót kamery: ' + (S.camFollow ? 'za bohaterem' : 'stały')); break;
       case 'KeyM': S.showMap = !S.showMap; break;
-      case 'KeyH': S.showHelp = !S.showHelp; $('help').classList.toggle('hidden', !S.showHelp); break;
+      case 'KeyH': setHelp(!S.showHelp); break;
       case 'KeyG': S.edgeGlow = S.edgeGlow > 0 ? 0 : 0.85; toast('Blask krawędzi: ' + (S.edgeGlow ? 'wł.' : 'wył.')); break;
       case 'KeyR': S.autoRes = !S.autoRes; if (!S.autoRes) S.resScale = 1; toast('Jakość: ' + (S.autoRes ? 'automatyczna' : 'pełna')); break;
       case 'BracketLeft': S.iterMul = clamp(S.iterMul / 1.25, 0.2, 8); toast('Iteracje ×' + S.iterMul.toFixed(2)); break;
@@ -133,15 +173,60 @@
   addEventListener('keyup', e => keys.delete(e.code));
   addEventListener('blur', () => keys.clear());
 
+  // Kliknięcie / dotknięcie ustawia cel lotu; przeciąganie go przesuwa;
+  // dwa palce = szczypanie (zoom), wtedy cel nie jest zmieniany.
+  const pinchSpan = () => {
+    const [a, b] = [...touches.values()];
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  };
   overlay.addEventListener('pointerdown', e => {
     start();
-    pointer.down = true; pointer.x = e.clientX; pointer.y = e.clientY;
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
     overlay.setPointerCapture(e.pointerId);
+    if (touches.size === 1) {
+      pointer.down = true; pointer.x = e.clientX; pointer.y = e.clientY;
+      setSeekFromScreen(e.clientX, e.clientY);
+    } else if (touches.size === 2) {
+      pointer.down = false;
+      pinchDist = pinchSpan();
+    }
   });
-  overlay.addEventListener('pointermove', e => { pointer.x = e.clientX; pointer.y = e.clientY; });
-  overlay.addEventListener('pointerup', () => { pointer.down = false; });
-  overlay.addEventListener('pointercancel', () => { pointer.down = false; });
+  overlay.addEventListener('pointermove', e => {
+    const t = touches.get(e.pointerId);
+    if (!t) return;
+    t.x = e.clientX; t.y = e.clientY;
+    if (touches.size >= 2) {
+      const d = pinchSpan();
+      if (pinchDist > 0 && d > 0) S.zoomBias = clamp(S.zoomBias * d / pinchDist, 0.05, 40);
+      pinchDist = d;
+    } else if (pointer.down) {
+      pointer.x = e.clientX; pointer.y = e.clientY;
+      setSeekFromScreen(e.clientX, e.clientY);
+    }
+  });
+  const pointerEnd = e => {
+    touches.delete(e.pointerId);
+    if (touches.size < 2) pinchDist = 0;
+    if (touches.size === 0) pointer.down = false;
+  };
+  overlay.addEventListener('pointerup', pointerEnd);
+  overlay.addEventListener('pointercancel', pointerEnd);
   $('intro').addEventListener('pointerdown', start);
+
+  $('hud').addEventListener('click', () => setHud(!S.hudOpen));
+  $('helpClose').addEventListener('click', () => setHelp(false));
+  const ACTIONS = {
+    zoomIn: () => zoomBy(1.5), zoomOut: () => zoomBy(1 / 1.5),
+    map: () => { S.showMap = !S.showMap; },
+    palette: nextPalette,
+    hud: () => setHud(!S.hudOpen),
+    help: () => setHelp(!S.showHelp),
+    reset: () => { resetGame(); toast('Powrót na start'); },
+  };
+  for (const b of document.querySelectorAll('#toolbar button')) {
+    b.addEventListener('click', e => { start(); ACTIONS[b.dataset.act](); e.stopPropagation(); });
+  }
+  setHud(S.hudOpen);
   overlay.addEventListener('wheel', e => {
     S.zoomBias = clamp(S.zoomBias * Math.exp(-e.deltaY * 0.0015), 0.05, 40);
     e.preventDefault();
@@ -161,22 +246,37 @@
     if (keys.has('KeyE')) S.zoomBias = clamp(S.zoomBias * Math.exp(dt * 1.4), 0.05, 40);
     if (keys.has('KeyQ')) S.zoomBias = clamp(S.zoomBias * Math.exp(-dt * 1.4), 0.05, 40);
 
-    if (pointer.down) {
-      const sx = pointer.x - innerWidth / 2, sy = innerHeight / 2 - pointer.y;
-      const target = Math.atan2(sy, sx) + S.camAngle;
-      const diff = wrapAngle(target - S.theta);
-      S.theta += clamp(diff, -TURN * 1.5 * dt, TURN * 1.5 * dt);
-      const r = Math.hypot(sx, sy) / (innerHeight / 2);
-      thrust = Math.max(thrust, clamp(r * 3, 0, 1));
-    }
+    if (thrust !== 0 || turn !== 0) seek.on = false;   // klawiatura przejmuje stery
     S.theta = wrapAngle(S.theta + turn * TURN * dt);
 
     const boost = (keys.has('ShiftLeft') || keys.has('ShiftRight')) ? BOOST : 1;
-    const hx = Math.cos(S.theta), hy = Math.sin(S.theta);
-    S.vx += hx * thrust * ACCEL * boost * dt;
-    S.vy += hy * thrust * ACCEL * boost * dt;
-    const drag = Math.exp(-DRAG * dt);
-    S.vx *= drag; S.vy *= drag;
+    if (seek.on) {
+      // Lot prosto do celu: prędkość jest od razu kierowana na cel (bez zakrętów
+      // po łuku) i maleje przy dojściu, więc bohater zatrzymuje się w punkcie.
+      const dx = (seek.xh - S.xh) + (seek.xl - S.xl);
+      const dy = (seek.yh - S.yh) + (seek.yl - S.yl);
+      const dist = Math.hypot(dx, dy) / S.scale;          // w pół-ekranach
+      if (dist < ARRIVE && !pointer.down) {
+        seek.on = false;
+        S.vx = S.vy = 0;                                   // stop w punkcie, bez dryfu
+      } else if (dist > 1e-9) {
+        const sp = Math.min(SEEK_SPEED * boost, dist * SEEK_GAIN);
+        const ux = dx / (dist * S.scale), uy = dy / (dist * S.scale);
+        const k = 1 - Math.exp(-dt * 7);
+        S.vx += (ux * sp - S.vx) * k;
+        S.vy += (uy * sp - S.vy) * k;
+        const want = Math.atan2(uy, ux);
+        S.theta = wrapAngle(S.theta + wrapAngle(want - S.theta) * (1 - Math.exp(-dt * 14)));
+        thrust = clamp(sp / SEEK_SPEED, 0, 1) * (dist > 0.05 ? 1 : 0);
+      }
+    }
+    if (!seek.on) {
+      const hx = Math.cos(S.theta), hy = Math.sin(S.theta);
+      S.vx += hx * thrust * ACCEL * boost * dt;
+      S.vy += hy * thrust * ACCEL * boost * dt;
+      const drag = Math.exp(-DRAG * dt);
+      S.vx *= drag; S.vy *= drag;
+    }
 
     // --- ruch w świecie: prędkość ekranowa * skala, ograniczona przez odległość do brzegu
     let stepX = S.vx * S.scale * dt, stepY = S.vy * S.scale * dt;
@@ -190,12 +290,14 @@
       ddAdd(S.yh, S.yl, stepY, 0); const nyh = _rh, nyl = _rl;
       if (nxh * nxh + nyh * nyh > 9) {
         S.vx *= -0.5; S.vy *= -0.5;   // krawędź świata
+        seek.on = false;
       } else if (tryReference(nxh, nxl, nyh, nyl)) {
         moved = true;
       } else {
         // wpadlibyśmy do wnętrza zbioru — odbicie
         S.vx *= -0.35; S.vy *= -0.35;
         S.shake = 0.35;
+        seek.on = false;
         toast('Wnętrze zbioru jest nieprzenikalne');
       }
     }
@@ -295,6 +397,23 @@
       octx.beginPath(); octx.moveTo(p[0], p[1]); octx.lineTo(cx, cy); octx.stroke();
     }
 
+    // znacznik celu lotu
+    if (seek.on) {
+      const p = worldToScreen(seek, ca, sa, cx, cy, halfH);
+      if (Math.abs(p[0]) < 1e5 && Math.abs(p[1]) < 1e5) {
+        const r = (9 + 3 * Math.sin(S.time * 6)) * dpr;
+        octx.strokeStyle = 'rgba(255, 230, 170, 0.85)';
+        octx.lineWidth = 1.6 * dpr;
+        octx.beginPath(); octx.arc(p[0], p[1], r, 0, 6.283); octx.stroke();
+        octx.beginPath(); octx.arc(p[0], p[1], 2 * dpr, 0, 6.283);
+        octx.fillStyle = 'rgba(255, 230, 170, 0.9)'; octx.fill();
+        octx.setLineDash([4 * dpr, 6 * dpr]);
+        octx.strokeStyle = 'rgba(255, 230, 170, 0.35)';
+        octx.beginPath(); octx.moveTo(cx, cy); octx.lineTo(p[0], p[1]); octx.stroke();
+        octx.setLineDash([]);
+      }
+    }
+
     // iskry silnika
     octx.globalCompositeOperation = 'lighter';
     for (const s of sparks) {
@@ -336,8 +455,10 @@
     // minimapa
     if (S.showMap) {
       const m = minimap;
-      const mw = m.w * dpr, mh = m.h * dpr;
-      const mx = W - mw - 14 * dpr, my = 14 * dpr;
+      const mScale = Math.min(1, (innerWidth * 0.34) / m.w, (innerHeight * 0.3) / m.h);
+      const margin = (SMALL() ? 8 : 14) * dpr;
+      const mw = m.w * mScale * dpr, mh = m.h * mScale * dpr;
+      const mx = W - mw - margin, my = margin;
       octx.globalAlpha = 1;
       octx.drawImage(m.img, mx, my, mw, mh);
       octx.globalAlpha = 1;
