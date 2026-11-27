@@ -6,12 +6,61 @@
 //        dz_{n+1} = (2 Z_n + dz_n) dz_n + dc
 //  Gdy |z| < |dz| (albo orbita referencyjna się skończyła), robimy "rebase":
 //  dz := z, n_ref := 0. To usuwa klasyczne glitche perturbacji.
-//  Dzięki temu float32 na GPU wystarcza nawet przy powiększeniu 1e28.
+//
+//  Rebasing usuwa glitche, ale nie dodaje precyzji. W miejscach, gdzie piksele
+//  potrzebują tysięcy iteracji (okolice minibrotów, spirale), błąd zaokrągleń
+//  float32 w dz narasta tak, że obraz się "rozjeżdża" (połowa pikseli ma złą
+//  liczbę iteracji). Dlatego dz i orbita referencyjna są trzymane jako
+//  float-float (para hi + lo, ~48 bitów mantysy, prawie jak double).
+//  Zwykłe float32 zostaje tylko dla wartości, które nie wpływają na trajektorię
+//  (test ucieczki, pochodna do estymatora odległości).
 // ---------------------------------------------------------------------------
 
 const REF_TEX_W = 1024;
 const REF_TEX_H = 32;                 // 32768 punktów orbity
+const REF_STRIDE = 4;                 // na punkt: re_hi, im_hi, re_lo, im_lo
 const MAX_LOOP = 30000;               // twardy limit pętli w shaderze
+
+// Arytmetyka float-float (Dekker / Knuth). uOne == 1.0 przychodzi z uniformu,
+// więc kompilator shaderów nie może "uprościć" (s - a) - b do zera i zgubić
+// części lo — to częsty problem z emulowaną precyzją na GPU.
+const FF_SRC = `
+uniform float uOne;
+vec2 twoSum(float a, float b) {
+  float s = a + b;
+  float v = (s - a) * uOne;
+  float e = (a - (s - v) * uOne) + (b - v);
+  return vec2(s, e);
+}
+vec2 quickTwoSum(float a, float b) {
+  float s = a + b;
+  float e = b - (s - a) * uOne;
+  return vec2(s, e);
+}
+vec2 split(float a) {
+  float t = a * (4097.0 * uOne);
+  float hi = t - (t - a) * uOne;
+  return vec2(hi, a - hi);
+}
+vec2 twoProd(float a, float b) {
+  float p = a * b;
+  vec2 as = split(a), bs = split(b);
+  float e = ((as.x * bs.x - p) + as.x * bs.y + as.y * bs.x) + as.y * bs.y;
+  return vec2(p, e);
+}
+vec2 ffAdd(vec2 a, vec2 b) {
+  vec2 s = twoSum(a.x, b.x);
+  return quickTwoSum(s.x, s.y + a.y + b.y);
+}
+vec2 ffAddF(vec2 a, float b) {
+  vec2 s = twoSum(a.x, b);
+  return quickTwoSum(s.x, s.y + a.y);
+}
+vec2 ffMul(vec2 a, vec2 b) {
+  vec2 p = twoProd(a.x, b.x);
+  return quickTwoSum(p.x, p.y + (a.x * b.y + a.y * b.x));
+}
+`;
 
 const VERT_SRC = `#version 300 es
 in vec2 aPos;
@@ -38,8 +87,9 @@ uniform int   uPalette;
 uniform float uEdgeGlow;
 
 out vec4 fragColor;
-
-vec2 refAt(int i) { return texelFetch(uRef, ivec2(i & 1023, i >> 10), 0).xy; }
+${FF_SRC}
+// .xy = (re, im) hi, .zw = (re, im) lo
+vec4 refAt(int i) { return texelFetch(uRef, ivec2(i & 1023, i >> 10), 0); }
 vec2 cmul(vec2 a, vec2 b) { return vec2(a.x*b.x - a.y*b.y, a.x*b.y + a.y*b.x); }
 
 vec3 cosPal(float t, vec3 a, vec3 b, vec3 c, vec3 d) {
@@ -90,8 +140,9 @@ void main() {
     }
   }
 
-  vec2 dz = vec2(0.0);
-  vec2 z = vec2(0.0);
+  // dz jako float-float: (re_hi, re_lo) i (im_hi, im_lo)
+  vec2 dzr = vec2(0.0), dzi = vec2(0.0);
+  vec2 z = vec2(0.0);     // z w zwykłym float (do ucieczki i pochodnej)
   vec2 der = vec2(0.0);   // dz/dc przeskalowane przez rozmiar piksela
   int m = 0;
   int n = 0;
@@ -100,15 +151,30 @@ void main() {
 
   for (int i = 0; i < ${MAX_LOOP}; i++) {
     if (i >= uMaxIter) break;
-    vec2 Z = refAt(m);
-    z = Z + dz;
+    vec4 Z = refAt(m);
+    vec2 zr = ffAdd(Z.xz, dzr), zi = ffAdd(Z.yw, dzi);
+    z = vec2(zr.x, zi.x);
     r2 = dot(z, z);
     if (r2 > 65536.0) { escaped = true; n = i; break; }
-    if (r2 < dot(dz, dz)) { dz = z; Z = vec2(0.0); m = 0; }   // rebase
+    // rebase gdy |z| < |dz|; porównanie po przeskalowaniu, bo przy głębokim
+    // zoomie |dz|^2 schodzi poniżej zakresu float32 (1e-38) i zeruje się
+    float big = max(max(abs(z.x), abs(z.y)), max(abs(dzr.x), abs(dzi.x)));
+    if (big > 0.0) {
+      vec2 zs = z / big, ds = vec2(dzr.x, dzi.x) / big;
+      if (dot(zs, zs) < dot(ds, ds)) { dzr = zr; dzi = zi; Z = vec4(0.0); m = 0; }
+    }
     der = 2.0 * cmul(z, der) + vec2(uPx, 0.0);
-    dz = cmul(2.0 * Z + dz, dz) + dc;
+    // dz = (2Z + dz) * dz + dc   (wszystko w float-float)
+    vec2 ar = ffAdd(2.0 * Z.xz, dzr), ai = ffAdd(2.0 * Z.yw, dzi);
+    vec2 nr = ffAdd(ffMul(ar, dzr), -ffMul(ai, dzi));
+    vec2 ni = ffAdd(ffMul(ar, dzi), ffMul(ai, dzr));
+    dzr = ffAddF(nr, dc.x);
+    dzi = ffAddF(ni, dc.y);
     m++;
-    if (m >= uRefLen) { dz = refAt(m) + dz; m = 0; }          // koniec referencji
+    if (m >= uRefLen) {                                         // koniec referencji
+      vec4 E = refAt(m);
+      dzr = ffAdd(E.xz, dzr); dzi = ffAdd(E.yw, dzi); m = 0;
+    }
   }
 
   if (!escaped) {
@@ -164,11 +230,11 @@ class MandelbrotRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, REF_TEX_W, REF_TEX_H, 0, gl.RG, gl.FLOAT, null);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, REF_TEX_W, REF_TEX_H, 0, gl.RGBA, gl.FLOAT, null);
 
     this.u = {};
     for (const name of ['uRef', 'uRefLen', 'uMaxIter', 'uRes', 'uScale', 'uPx', 'uRot', 'uCenter',
-      'uInteriorTest', 'uTime', 'uDensity', 'uPhase', 'uPalette', 'uEdgeGlow']) {
+      'uInteriorTest', 'uTime', 'uDensity', 'uPhase', 'uPalette', 'uEdgeGlow', 'uOne']) {
       this.u[name] = gl.getUniformLocation(this.prog, name);
     }
     gl.uniform1i(this.u.uRef, 0);
@@ -191,12 +257,12 @@ class MandelbrotRenderer {
     return p;
   }
 
-  /** Wgrywa orbitę referencyjną (Z_0..Z_len) do tekstury. */
+  /** Wgrywa orbitę referencyjną (Z_0..Z_len, po REF_STRIDE floatów na punkt) do tekstury. */
   uploadOrbit(data, len) {
     const gl = this.gl;
     const rows = Math.min(REF_TEX_H, Math.ceil((len + 1) / REF_TEX_W));
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, REF_TEX_W, rows, gl.RG, gl.FLOAT, data, 0);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, REF_TEX_W, rows, gl.RGBA, gl.FLOAT, data, 0);
   }
 
   resize(w, h) {
@@ -214,6 +280,7 @@ class MandelbrotRenderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     const u = this.u;
+    gl.uniform1f(u.uOne, 1.0);
     gl.uniform1i(u.uRefLen, p.refLen);
     gl.uniform1i(u.uMaxIter, p.maxIter);
     gl.uniform2f(u.uRes, w, h);
@@ -221,7 +288,7 @@ class MandelbrotRenderer {
     gl.uniform1f(u.uPx, p.scale / (0.5 * h));
     gl.uniform2f(u.uRot, Math.cos(p.angle), Math.sin(p.angle));
     gl.uniform2f(u.uCenter, p.cx, p.cy);
-    gl.uniform1f(u.uInteriorTest, p.scale > 1e-5 ? 1 : 0);
+    gl.uniform1f(u.uInteriorTest, p.scale > 1e-3 ? 1 : 0); // c w float32: dokładne tylko przy małym zoomie
     gl.uniform1f(u.uTime, p.time);
     gl.uniform1f(u.uDensity, p.density);
     gl.uniform1f(u.uPhase, p.phase);

@@ -39,10 +39,14 @@ a potem otwórz <http://localhost:8765>. Wymagana przeglądarka z WebGL2.
 - **Bez three.js** — to jeden pełnoekranowy shader fragmentów, więc wystarcza czysty
   WebGL2 bez zależności.
 - **Perturbacja + rebasing.** Pozycja bohatera to orbita referencyjna liczona na CPU
-  w arytmetyce *double-double* (~32 cyfry). GPU liczy w float32 tylko odchylenie
+  w arytmetyce *double-double* (~32 cyfry). GPU liczy tylko odchylenie
   każdego piksela od tej orbity: `dz' = (2Z + dz)·dz + dc`. Gdy `|z| < |dz|`, następuje
   "rebase" (`dz := z`, powrót na początek orbity), co eliminuje glitche.
-  Daje to czysty obraz aż do powiększenia ~10²⁸.
+- **Float-float w shaderze.** Samo float32 nie wystarcza tam, gdzie piksele potrzebują
+  tysięcy iteracji (okolice minibrotów): błędy zaokrągleń rosną i obraz się rozjeżdża.
+  Dlatego `dz` i orbita referencyjna są parami `hi + lo` (~48 bitów mantysy).
+  Limit iteracji rośnie z głębokością, ale też nie spada poniżej 2× długości orbity
+  bohatera, żeby przy minibrotach ekran nie zalewała czerń.
 - **Estymator odległości** z pochodnej `dz/dc` służy do trzech rzeczy: ustalania
   skali widoku, ograniczania kroku bohatera (nie da się wlecieć do wnętrza) i
   świecenia filamentów przy brzegu.

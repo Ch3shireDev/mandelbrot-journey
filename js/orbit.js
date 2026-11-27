@@ -51,8 +51,9 @@ function ddToString(h, l, digits) {
 
 /**
  * Liczy orbitę referencyjną Z_n dla c = (cx, cy) w double-double.
- * Zapisuje Z_0..Z_L do `out` (float32, przeplatane re/im), gdzie L to indeks,
- * w którym |Z| > 2 (ucieczka) albo maxIter.
+ * Zapisuje Z_0..Z_L do `out` (Float32Array, 4 liczby na punkt: re_hi, im_hi,
+ * re_lo, im_lo — czyli float-float, bo shader potrzebuje więcej niż float32),
+ * gdzie L to indeks, w którym |Z| > 2 (ucieczka) albo maxIter.
  *
  * Zwraca { len: L, escaped, de } — de to estymator odległości od brzegu zbioru
  * (dolne ograniczenie), liczony z pochodnej dZ/dc.
@@ -60,7 +61,7 @@ function ddToString(h, l, digits) {
 function computeOrbit(cxh, cxl, cyh, cyl, maxIter, out) {
   let xh = 0, xl = 0, yh = 0, yl = 0;
   let dr = 0, di = 0; // pochodna dz/dc (double wystarcza)
-  out[0] = 0; out[1] = 0;
+  out[0] = 0; out[1] = 0; out[2] = 0; out[3] = 0;
   for (let n = 0; n < maxIter; n++) {
     // pochodna: z' = 2 z z' + 1
     const ndr = 2 * (xh * dr - yh * di) + 1;
@@ -77,8 +78,10 @@ function computeOrbit(cxh, cxl, cyh, cyl, maxIter, out) {
     ddAdd(xyh, xyl, cyh, cyl);
     yh = _rh; yl = _rl; xh = nxh; xl = nxl;
 
-    const k = 2 * (n + 1);
-    out[k] = xh; out[k + 1] = yh;
+    const k = 4 * (n + 1);
+    const fx = Math.fround(xh), fy = Math.fround(yh);
+    out[k] = fx; out[k + 1] = fy;
+    out[k + 2] = (xh - fx) + xl; out[k + 3] = (yh - fy) + yl;
 
     if (xh * xh + yh * yh > 4) {
       // Uciekło. Dla dokładnego estymatora odległości iterujemy jeszcze trochę

@@ -43,7 +43,7 @@
     throw e;
   }
 
-  const ORBIT_SIZE = REF_TEX_W * REF_TEX_H * 2;
+  const ORBIT_SIZE = REF_TEX_W * REF_TEX_H * REF_STRIDE;
   let orbitCur = new Float32Array(ORBIT_SIZE);
   let orbitTmp = new Float32Array(ORBIT_SIZE);
 
@@ -79,7 +79,11 @@
 
   function computeMaxIter() {
     const depth = Math.max(0, log10(MAX_SCALE / S.scale));
-    return Math.round(clamp((260 + 160 * depth) * S.iterMul, 64, MAX_LOOP));
+    // Piksele wokół bohatera leżą bliżej brzegu niż on sam, więc potrzebują
+    // więcej iteracji niż jego orbita. Bez tego przy minibrotach (orbita bohatera
+    // ma tysiące iteracji) limit z samej głębokości był za niski i obraz zalewała czerń.
+    const need = Math.max(260 + 160 * depth, 2 * S.refLen);
+    return Math.round(clamp(need * S.iterMul, 64, MAX_LOOP));
   }
   function heroIterCap() { return Math.min(REF_TEX_W * REF_TEX_H - 2, S.maxIter * 2); }
 
